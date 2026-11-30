@@ -7,6 +7,7 @@ def test_retraining_dag_structure():
     assert set(dag.task_dict) == {
         "choose_path",
         "capture_baseline",
+        "create_candidate_directory",
         "prepare_data",
         "prepare_features",
         "train_model",
@@ -15,5 +16,6 @@ def test_retraining_dag_structure():
         "export_onnx",
         "validate_onnx",
         "quantize_model",
+        "promote_model",
         "skip_retraining",
     }

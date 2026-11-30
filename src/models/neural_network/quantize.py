@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import onnx
@@ -5,7 +6,9 @@ from onnxruntime.quantization import QuantType, quantize_dynamic
 
 # Пути к моделям
 ROOT = Path(__file__).resolve().parents[3]
-MODEL_DIR = ROOT / "models" / "neural_network"
+MODEL_DIR = Path(
+    os.environ.get("CREDIT_SCORING_MODEL_DIR", ROOT / "models" / "neural_network")
+)
 
 original_path = MODEL_DIR / "model.onnx"
 quantized_path = MODEL_DIR / "model_int8.onnx"

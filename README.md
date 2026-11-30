@@ -71,14 +71,20 @@ build → test/validate/security → publish → staging → monitor
 data/raw/UCI_Credit_Card.csv
 ```
 
-Файл и основные model artifacts отслеживаются DVC. При настроенном remote:
+Исходный CSV отслеживается отдельным DVC-файлом, а полный нейросетевой
+pipeline описан стадиями в `dvc.yaml`. Сначала настройте доступный вам
+read-only или личный DVC remote:
 
 ```bash
+dvc remote add -d storage gs://YOUR_BUCKET/credit-scoring-dvc
 dvc pull
 dvc repro
 ```
 
-Без доступа к remote исходный CSV необходимо предоставить вручную. Нейросетевой pipeline:
+Remote и credentials намеренно не хранятся в Git. Без доступа к remote
+исходный CSV необходимо предоставить вручную. `dvc repro` выполняет подготовку
+данных, baseline и полную цепочку MLP → ONNX → validation → INT8.
+Отдельный ручной запуск нейросетевой части:
 
 ```bash
 python -m src.models.neural_network.prepare_data
@@ -139,7 +145,12 @@ Dockerfile использует multi-stage build, запускает API от �
 
 ## Infrastructure as Code
 
-Terraform описывает Google Cloud VPC, private GKE cluster, отдельный CPU node pool, опциональный GPU node pool, GCS для DVC и Cloud Monitoring alerts.
+Terraform описывает Google Cloud VPC, private-node GKE cluster с Cloud NAT,
+масштабируемый CPU node pool, опциональный GPU node pool, GCS для DVC и
+Cloud Monitoring alerts. Control plane остаётся публичным, но доступ ограничен
+переменной `control_plane_authorized_cidr`. Безопасное значение по умолчанию
+использует документационный диапазон и не даёт фактического доступа; перед
+`apply` его нужно заменить на CIDR администратора или CI runner.
 
 Google Cloud выбран потому, что GKE, GCS и Cloud Monitoring непосредственно соответствуют требуемым Kubernetes, artifact storage и monitoring. Реальное создание платных ресурсов для учебной проверки не требуется.
 
@@ -152,12 +163,27 @@ terraform -chdir=terraform validate
 
 ## Kubernetes и observability
 
-Манифесты содержат backend/frontend Deployment и Service, Ingress, RollingUpdate, readiness/liveness probes, resource limits, security context и NetworkPolicy. Monitoring stack включает Prometheus, Grafana, Loki и Alertmanager.
+Манифесты содержат backend/frontend Deployment и Service, Ingress,
+RollingUpdate, readiness/liveness probes, resource limits, security context,
+NetworkPolicy, HPA и PodDisruptionBudget. Runtime secrets создаются вне Git;
+Deployment опционально читает `credit-scoring-runtime-secrets`. Monitoring
+stack включает Prometheus, Grafana, Loki и Alertmanager; конфигурация webhook
+Alertmanager создаётся из Kubernetes Secret по инструкции в runbook.
 
 ```bash
 kubectl apply -f k8s/
 kubectl apply -f k8s/monitoring/
 ```
+
+При необходимости runtime-секреты создаются отдельно и не коммитятся:
+
+```bash
+kubectl create secret generic credit-scoring-runtime-secrets \
+  --from-literal=EXAMPLE_SECRET='replace-me'
+```
+
+Перед установкой monitoring stack создайте `alertmanager-config` по инструкции
+в runbook; без этого Alertmanager намеренно не запускается с фиктивным каналом.
 
 Runbook: [docs/runbook.md](docs/runbook.md). Команды требуют доступного Kubernetes-кластера. В CI проверяется корректность манифестов; фактическое облачное развёртывание не заявляется.
 
@@ -177,7 +203,11 @@ build
 staging → smoke check → production → smoke check
 ```
 
-Deployment включается только при repository variable `ENABLE_DEPLOYMENT=true`. Для GitHub Environments `staging` и `production` нужен secret `KUBE_CONFIG` с base64-encoded kubeconfig. Без него deployment jobs пропускаются, а не имитируют облачный запуск.
+Deployment включается только при repository variable `ENABLE_DEPLOYMENT=true`.
+Для GitHub Environments `staging` и `production` нужен secret `KUBE_CONFIG` с
+base64-encoded kubeconfig. Без него deployment jobs пропускаются, а не
+имитируют облачный запуск. Неуспешный rollout или smoke check вызывает
+`kubectl rollout undo` для API и frontend.
 
 ## Мониторинг данных и модели
 
@@ -194,7 +224,11 @@ python -m src.monitoring.model_monitoring \
 
 ## Автоматическое переобучение
 
-Airflow DAG `credit_scoring_retraining` запускается еженедельно или по drift-сигналу. Кандидат отклоняется, если его ROC-AUC более чем на 0.02 хуже текущей модели.
+Airflow DAG `credit_scoring_retraining` запускается еженедельно или по
+drift-сигналу. Каждый кандидат обучается в изолированном каталоге по `run_id`.
+Кандидат отклоняется, если его ROC-AUC более чем на 0.02 хуже текущей модели;
+production-артефакты при этом не изменяются. После ONNX validation принятые
+артефакты продвигаются, а `model_manifest.json` фиксирует метрики и SHA-256.
 
 ```bash
 export AIRFLOW_HOME="$PWD/.airflow"
@@ -213,7 +247,7 @@ airflow dags trigger credit_scoring_retraining \
 - ONNX Runtime ускорил CPU inference относительно PyTorch;
 - INT8 уменьшил размер на 50.46% при снижении ROC-AUC на 0.0026;
 - Airflow разбирает DAG без import errors;
-- 16 автоматических Python-тестов проходят;
+- 18 автоматических Python-тестов проходят;
 - GitHub Actions проверяет код, Docker, Terraform, Kubernetes и security scanning;
 - образы публикуются в GHCR с immutable SHA-тегом и `latest`.
 
@@ -225,7 +259,8 @@ airflow dags trigger credit_scoring_retraining \
 - Drift и A/B проверены офлайн; это не реальный production drift или online A/B-тест.
 - Регулярное переобучение требует работающего Airflow scheduler и доступных данных; scheduled end-to-end run не заявляется.
 - MLflow используется локально, без production model registry.
-- Учебные monitoring-манифесты используют временное хранилище; внешние alert-каналы требуют пользовательских credentials.
+- Prometheus и Loki используют PVC; StorageClass, backup и внешний alert webhook
+  настраиваются для конкретного кластера и требуют пользовательских credentials.
 
 ## Структура
 

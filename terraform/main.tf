@@ -33,6 +33,12 @@ variable "enable_gpu" {
   default     = false
 }
 
+variable "control_plane_authorized_cidr" {
+  description = "CIDR администратора или CI runner для доступа к GKE API"
+  type        = string
+  default     = "203.0.113.0/32"
+}
+
 # Сеть VPC и подсети
 
 module "network" {
@@ -46,14 +52,15 @@ module "network" {
 module "kubernetes" {
   source = "./modules/kubernetes"
 
-  project_id          = var.project_id
-  region              = var.region
-  network_id          = module.network.network_id
-  subnetwork_id       = module.network.subnetwork_id
-  pods_range_name     = module.network.pods_range_name
-  services_range_name = module.network.services_range_name
-  node_network_tag    = module.network.gke_node_tag
-  enable_gpu          = var.enable_gpu
+  project_id                    = var.project_id
+  region                        = var.region
+  network_id                    = module.network.network_id
+  subnetwork_id                 = module.network.subnetwork_id
+  pods_range_name               = module.network.pods_range_name
+  services_range_name           = module.network.services_range_name
+  node_network_tag              = module.network.gke_node_tag
+  enable_gpu                    = var.enable_gpu
+  control_plane_authorized_cidr = var.control_plane_authorized_cidr
 }
 
 # Хранилище артефактов DVC
