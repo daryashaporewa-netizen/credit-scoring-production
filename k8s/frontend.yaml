@@ -45,6 +45,15 @@ spec:
               port: 80
             periodSeconds: 20
 
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+
 ---
 apiVersion: v1
 kind: Service

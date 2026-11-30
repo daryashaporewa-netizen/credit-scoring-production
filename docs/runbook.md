@@ -1,5 +1,23 @@
 # Runbook мониторинга Credit Scoring
 
+## Первичная настройка уведомлений
+
+Alertmanager намеренно получает конфигурацию из Kubernetes Secret: адрес
+уведомлений не хранится в Git. Перед развёртыванием monitoring stack создайте
+конфигурацию из шаблона, заменив URL на настоящий HTTPS webhook:
+
+```bash
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret generic alertmanager-config \
+  --namespace monitoring \
+  --from-file=alertmanager.yml=docs/alertmanager.yml \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Файл `docs/alertmanager.yml` должен быть локальной копией
+`docs/alertmanager.example.yml` и не должен коммититься. После установки
+отправьте тестовый alert и проверьте получение firing и resolved уведомлений.
+
 ## Общий порядок реагирования
 
 1. Открыть Alertmanager и определить активный alert, время начала и severity.
@@ -50,8 +68,8 @@
 
 ## Ограничения учебного окружения
 
-- Prometheus, Loki и Grafana используют emptyDir и теряют данные при
-  пересоздании Pod.
+- Prometheus и Loki используют PVC с default StorageClass кластера. Для
+  production задайте класс с нужными IOPS, backup и retention policy.
 - Alertmanager хранит и группирует alerts. Внешний канал уведомлений
   подключается только при наличии адреса Slack, email или webhook.
 - Для production необходимо ограничить доступ к Grafana и использовать

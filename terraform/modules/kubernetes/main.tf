@@ -41,6 +41,11 @@ variable "enable_gpu" {
   default     = false
 }
 
+variable "control_plane_authorized_cidr" {
+  description = "Разрешённый CIDR для публичного endpoint GKE control plane"
+  type        = string
+}
+
 
 # Сервисный аккаунт Kubernetes-узлов
 
@@ -85,6 +90,19 @@ resource "google_container_cluster" "main" {
     provider = "CALICO"
   }
 
+  private_cluster_config {
+    enable_private_nodes    = true
+    enable_private_endpoint = false
+    master_ipv4_cidr_block  = "172.16.0.0/28"
+  }
+
+  master_authorized_networks_config {
+    cidr_blocks {
+      cidr_block   = var.control_plane_authorized_cidr
+      display_name = "cluster-administrator"
+    }
+  }
+
   addons_config {
     network_policy_config {
       disabled = false
@@ -98,10 +116,15 @@ resource "google_container_cluster" "main" {
 # CPU Node Pool
 
 resource "google_container_node_pool" "cpu" {
-  name       = "cpu-pool"
-  location   = var.region
-  cluster    = google_container_cluster.main.name
-  node_count = 1
+  name               = "cpu-pool"
+  location           = var.region
+  cluster            = google_container_cluster.main.name
+  initial_node_count = 1
+
+  autoscaling {
+    total_min_node_count = 1
+    total_max_node_count = 3
+  }
 
   depends_on = [google_project_iam_member.gke_nodes]
 

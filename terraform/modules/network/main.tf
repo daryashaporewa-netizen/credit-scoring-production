@@ -20,6 +20,21 @@ resource "google_compute_subnetwork" "main" {
   }
 }
 
+# Private GKE nodes use Cloud NAT for package and container registry access.
+resource "google_compute_router" "main" {
+  name    = "credit-scoring-router"
+  region  = var.region
+  network = google_compute_network.main.id
+}
+
+resource "google_compute_router_nat" "main" {
+  name                               = "credit-scoring-nat"
+  router                             = google_compute_router.main.name
+  region                             = var.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
+}
+
 locals {
   gke_node_tag = "credit-scoring-gke-node"
 }

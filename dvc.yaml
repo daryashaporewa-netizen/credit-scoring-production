@@ -24,3 +24,58 @@ stages:
     metrics:
       - metrics.json:
           cache: false
+
+  neural_prepare:
+    cmd: python -m src.models.neural_network.prepare_data
+    deps:
+      - src/models/neural_network/prepare_data.py
+      - data/processed/train.csv
+    outs:
+      - models/neural_network/preprocessor.joblib
+
+  neural_train:
+    cmd: python -m src.models.neural_network.train_nn
+    deps:
+      - src/models/neural_network/model.py
+      - src/models/neural_network/train_nn.py
+      - data/processed/train.csv
+      - models/neural_network/preprocessor.joblib
+    outs:
+      - models/neural_network/best_model.pth
+
+  neural_evaluate:
+    cmd: python -m src.models.neural_network.evaluate
+    deps:
+      - src/models/neural_network/evaluate.py
+      - data/processed/test.csv
+      - models/neural_network/best_model.pth
+      - models/neural_network/preprocessor.joblib
+    metrics:
+      - models/neural_network/baseline_metrics.csv:
+          cache: false
+
+  neural_export_onnx:
+    cmd: python -m src.models.neural_network.convert_onnx
+    deps:
+      - src/models/neural_network/convert_onnx.py
+      - src/models/neural_network/model.py
+      - models/neural_network/best_model.pth
+    outs:
+      - models/neural_network/model.onnx
+
+  neural_validate_onnx:
+    cmd: python -m src.models.neural_network.validate_onnx
+    deps:
+      - src/models/neural_network/validate_onnx.py
+      - data/processed/test.csv
+      - models/neural_network/best_model.pth
+      - models/neural_network/preprocessor.joblib
+      - models/neural_network/model.onnx
+
+  neural_quantize:
+    cmd: python -m src.models.neural_network.quantize
+    deps:
+      - src/models/neural_network/quantize.py
+      - models/neural_network/model.onnx
+    outs:
+      - models/neural_network/model_int8.onnx

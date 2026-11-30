@@ -15,8 +15,8 @@ ARG DVC_REMOTE_URL=""
 RUN if [ -n "$DVC_REMOTE_URL" ]; then \
       dvc remote add --local --force storage "$DVC_REMOTE_URL" && \
       dvc pull \
-        models/neural_network/model.onnx.dvc \
-        models/neural_network/preprocessor.joblib.dvc; \
+        models/neural_network/model.onnx \
+        models/neural_network/preprocessor.joblib; \
     fi && \
     test -f models/neural_network/model.onnx && \
     test -f models/neural_network/preprocessor.joblib

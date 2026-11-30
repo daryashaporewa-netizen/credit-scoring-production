@@ -4,6 +4,8 @@ from pathlib import Path
 from airflow.sdk import DAG, get_current_context, task
 
 from src.orchestration.retraining import (
+    candidate_directory,
+    promote_candidate,
     read_roc_auc,
     run_module,
     should_retrain,
@@ -13,6 +15,7 @@ from src.orchestration.retraining import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MONITORING_SUMMARY = PROJECT_ROOT / "reports" / "monitoring" / "monitoring_summary.json"
 BASELINE_METRICS = PROJECT_ROOT / "models" / "neural_network" / "baseline_metrics.csv"
+CHAMPION_DIR = PROJECT_ROOT / "models" / "neural_network"
 
 
 with DAG(
@@ -46,37 +49,60 @@ with DAG(
         return read_roc_auc(BASELINE_METRICS)
 
     @task
+    def create_candidate_directory():
+        run_id = get_current_context()["run_id"]
+        return str(candidate_directory(PROJECT_ROOT, run_id))
+
+    @task
     def prepare_data():
         run_module(PROJECT_ROOT, "src.data.make_dataset")
 
     @task
-    def prepare_features():
-        run_module(PROJECT_ROOT, "src.models.neural_network.prepare_data")
+    def prepare_features(candidate_dir):
+        run_module(
+            PROJECT_ROOT,
+            "src.models.neural_network.prepare_data",
+            candidate_dir,
+        )
 
     @task
-    def train_model():
-        run_module(PROJECT_ROOT, "src.models.neural_network.train_nn")
+    def train_model(candidate_dir):
+        run_module(PROJECT_ROOT, "src.models.neural_network.train_nn", candidate_dir)
 
     @task
-    def evaluate_model():
-        run_module(PROJECT_ROOT, "src.models.neural_network.evaluate")
+    def evaluate_model(candidate_dir):
+        run_module(PROJECT_ROOT, "src.models.neural_network.evaluate", candidate_dir)
 
     @task
-    def quality_gate(baseline_auc):
-        candidate_auc = read_roc_auc(BASELINE_METRICS)
+    def quality_gate(baseline_auc, candidate_dir):
+        candidate_auc = read_roc_auc(Path(candidate_dir) / "baseline_metrics.csv")
         return validate_candidate(baseline_auc, candidate_auc)
 
     @task
-    def export_onnx():
-        run_module(PROJECT_ROOT, "src.models.neural_network.convert_onnx")
+    def export_onnx(candidate_dir):
+        run_module(
+            PROJECT_ROOT, "src.models.neural_network.convert_onnx", candidate_dir
+        )
 
     @task
-    def validate_onnx():
-        run_module(PROJECT_ROOT, "src.models.neural_network.validate_onnx")
+    def validate_onnx(candidate_dir):
+        run_module(
+            PROJECT_ROOT, "src.models.neural_network.validate_onnx", candidate_dir
+        )
 
     @task
-    def quantize_model():
-        run_module(PROJECT_ROOT, "src.models.neural_network.quantize")
+    def quantize_model(candidate_dir):
+        run_module(PROJECT_ROOT, "src.models.neural_network.quantize", candidate_dir)
+
+    @task
+    def promote_model(candidate_dir, quality_result):
+        run_id = get_current_context()["run_id"]
+        return promote_candidate(
+            candidate_dir,
+            CHAMPION_DIR,
+            run_id,
+            quality_result,
+        )
 
     @task
     def skip_retraining():
@@ -84,16 +110,19 @@ with DAG(
 
     decision = choose_path()
     baseline = capture_baseline()
+    candidate = create_candidate_directory()
     prepared = prepare_data()
-    features = prepare_features()
-    trained = train_model()
-    evaluated = evaluate_model()
-    accepted = quality_gate(baseline)
-    exported = export_onnx()
-    validated = validate_onnx()
-    quantized = quantize_model()
+    features = prepare_features(candidate)
+    trained = train_model(candidate)
+    evaluated = evaluate_model(candidate)
+    accepted = quality_gate(baseline, candidate)
+    exported = export_onnx(candidate)
+    validated = validate_onnx(candidate)
+    quantized = quantize_model(candidate)
+    promoted = promote_model(candidate, accepted)
     skipped = skip_retraining()
 
     decision >> [baseline, skipped]
-    baseline >> prepared >> features >> trained >> evaluated
+    baseline >> candidate >> prepared >> features >> trained >> evaluated
     evaluated >> accepted >> exported >> validated >> quantized
+    quantized >> promoted

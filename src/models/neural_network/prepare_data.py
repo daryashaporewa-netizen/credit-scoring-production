@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import joblib
@@ -9,7 +10,9 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 # Пути к данным и результатам
 ROOT = Path(__file__).resolve().parents[3]
 DATA_DIR = ROOT / "data" / "processed"
-MODEL_DIR = ROOT / "models" / "neural_network"
+MODEL_DIR = Path(
+    os.environ.get("CREDIT_SCORING_MODEL_DIR", ROOT / "models" / "neural_network")
+)
 
 TARGET = "default.payment.next.month"
 CATEGORICAL = ["SEX", "EDUCATION", "MARRIAGE"]

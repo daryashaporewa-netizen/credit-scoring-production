@@ -71,6 +71,9 @@ jobs:
       - name: Run unit tests
         run: python -m pytest tests/ -v
 
+      - name: Validate DVC pipeline graph
+        run: python -m dvc dag
+
   terraform:
     name: Terraform validation
     runs-on: ubuntu-latest
@@ -224,6 +227,11 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
+          rollback() {
+            kubectl rollout undo deployment/credit-scoring-api || true
+            kubectl rollout undo deployment/credit-scoring-frontend || true
+          }
+          trap rollback ERR
           kubectl apply -f k8s/
           kubectl set image deployment/credit-scoring-api \
             api="$API_IMAGE:$GITHUB_SHA"
@@ -231,6 +239,7 @@ jobs:
             frontend="$FRONTEND_IMAGE:$GITHUB_SHA"
           kubectl rollout status deployment/credit-scoring-api --timeout=180s
           kubectl rollout status deployment/credit-scoring-frontend --timeout=180s
+          trap - ERR
 
   monitor-staging:
     name: Monitor staging
@@ -251,6 +260,11 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
+          rollback() {
+            kubectl rollout undo deployment/credit-scoring-api || true
+            kubectl rollout undo deployment/credit-scoring-frontend || true
+          }
+          trap rollback ERR
           kubectl wait \
             --for=condition=available \
             deployment/credit-scoring-api \
@@ -262,6 +276,7 @@ jobs:
             --attach \
             --rm \
             --command -- curl -fsS http://credit-scoring-service/
+          trap - ERR
 
   deploy-production:
     name: Deploy to production
@@ -285,6 +300,11 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
+          rollback() {
+            kubectl rollout undo deployment/credit-scoring-api || true
+            kubectl rollout undo deployment/credit-scoring-frontend || true
+          }
+          trap rollback ERR
           kubectl apply -f k8s/
           kubectl set image deployment/credit-scoring-api \
             api="$API_IMAGE:$GITHUB_SHA"
@@ -292,6 +312,7 @@ jobs:
             frontend="$FRONTEND_IMAGE:$GITHUB_SHA"
           kubectl rollout status deployment/credit-scoring-api --timeout=180s
           kubectl rollout status deployment/credit-scoring-frontend --timeout=180s
+          trap - ERR
 
   monitor-production:
     name: Monitor production
@@ -312,6 +333,11 @@ jobs:
         env:
           KUBECONFIG: ${{ runner.temp }}/kubeconfig
         run: |
+          rollback() {
+            kubectl rollout undo deployment/credit-scoring-api || true
+            kubectl rollout undo deployment/credit-scoring-frontend || true
+          }
+          trap rollback ERR
           kubectl wait \
             --for=condition=available \
             deployment/credit-scoring-api \
@@ -323,3 +349,4 @@ jobs:
             --attach \
             --rm \
             --command -- curl -fsS http://credit-scoring-service/
+          trap - ERR

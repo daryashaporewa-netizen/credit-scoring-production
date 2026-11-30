@@ -201,7 +201,20 @@ spec:
           configMap:
             name: prometheus-config
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: prometheus-data
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: monitoring
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
 
 ---
 apiVersion: v1
@@ -216,23 +229,6 @@ spec:
     - name: http
       port: 9090
       targetPort: http
-
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: alertmanager-config
-  namespace: monitoring
-data:
-  alertmanager.yml: |
-    route:
-      receiver: default
-      group_by: [alertname, severity]
-      group_wait: 30s
-      group_interval: 5m
-      repeat_interval: 4h
-    receivers:
-      - name: default
 
 ---
 apiVersion: apps/v1
@@ -279,8 +275,8 @@ spec:
               subPath: alertmanager.yml
       volumes:
         - name: config
-          configMap:
-            name: alertmanager-config
+          secret:
+            secretName: alertmanager-config
 
 ---
 apiVersion: v1

@@ -25,6 +25,8 @@ build/
 
 # Secrets
 .env
+docs/alertmanager.yml
+models/candidates/
 
 /experiment_results.csv
 /roc_curve.png

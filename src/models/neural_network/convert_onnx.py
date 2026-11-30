@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import onnx
@@ -7,7 +8,9 @@ from src.models.neural_network.model import CreditScoringNN
 
 # Пути к файлам модели
 ROOT = Path(__file__).resolve().parents[3]
-MODEL_DIR = ROOT / "models" / "neural_network"
+MODEL_DIR = Path(
+    os.environ.get("CREDIT_SCORING_MODEL_DIR", ROOT / "models" / "neural_network")
+)
 
 # Загружаем обученную нейронную сеть
 model = CreditScoringNN(input_dim=37)
