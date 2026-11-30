@@ -1,506 +1,257 @@
-# Credit Scoring MLOps Project
+# Credit Scoring Production
 
-[![CI](https://github.com/daryashaporewa-netizen/credit-scoring-mlops/actions/workflows/ci.yml/badge.svg)](https://github.com/daryashaporewa-netizen/credit-scoring-mlops/actions/workflows/ci.yml)
+[![CI/CD](https://github.com/daryashaporeva-netizen/credit-scoring-production/actions/workflows/ci.yml/badge.svg)](https://github.com/daryashaporeva-netizen/credit-scoring-production/actions/workflows/ci.yml)
 
-Учебный end-to-end MLOps-проект для прогнозирования дефолта клиента кредитной карты.
-
-Проект выполнен в рамках курса **«Автоматизация процессов разработки и тестирования моделей машинного обучения»**.
+Учебный end-to-end MLOps-проект для прогнозирования дефолта клиента кредитной карты. Проект охватывает обучение и оптимизацию нейросети, инфраструктуру как код, контейнеризацию, CI/CD, observability, мониторинг модели и автоматическое переобучение.
 
 ## Результат
 
-Финальная модель — **Gradient Boosting Tuned**.
+Основная production-модель — MLP на PyTorch, экспортированная в ONNX FP32 для инференса через FastAPI.
 
 | Метрика | Значение |
 |---|---:|
-| ROC-AUC | 0.779 |
-| Precision | 0.665 |
-| Recall | 0.368 |
-| F1 | 0.474 |
+| ROC-AUC PyTorch | 0.7766 |
+| Average Precision PyTorch | 0.5546 |
+| ROC-AUC ONNX INT8 | 0.7740 |
+| Размер ONNX FP32 | 18.71 КБ |
+| Размер ONNX INT8 | 9.27 КБ |
 
-Всего проведено **5 модельных экспериментов**.
-
-Balanced Logistic Regression показала более высокий Recall (`0.592`) и F1 (`0.520`), поэтому выбор модели зависит от бизнес-приоритета: качества ранжирования риска или максимального обнаружения потенциальных дефолтов.
-
----
+ONNX Runtime оказался быстрее PyTorch на CPU во всех проверенных batch size. INT8-квантование уменьшило размер модели на 50.46%, но не ускорило эту компактную сеть, поэтому для API выбран ONNX FP32. Полные измерения находятся в [отчёте о бенчмарках](reports/benchmarks/README.md).
 
 ## Архитектура
 
 ```text
-Raw data
-   ↓
-Great Expectations validation
-   ↓
-Feature engineering
-   ↓
-Train / Test split
-   ↓
-Model experiments + tuning
-   ↓
-MLflow
-   ↓
-Final model
-   ↓
-DVC
-   ↓
-Tests + GitHub Actions CI
-   ↓
-FastAPI
-   ↓
-Docker
-   ↓
-PSI drift monitoring
+UCI dataset
+    │
+    ▼
+Validation → feature engineering → train/test split
+    │
+    ├── PyTorch MLP → ONNX validation → INT8 benchmark
+    │                         │
+    │                         ▼
+    │                 FastAPI /predict + /metrics
+    │                         │
+    │              ┌──────────┴──────────┐
+    │              ▼                     ▼
+    │         Docker + GHCR       Prometheus/Grafana
+    │              │              Loki/Alertmanager
+    │              ▼
+    │         Kubernetes
+    │
+    └── Evidently + quality check + offline A/B → drift signal
+                                                   │
+                                                   ▼
+          Airflow: prepare → train → quality gate → ONNX → quantize
+
+GitHub Actions:
+build → test/validate/security → publish → staging → monitor
+                                          → production → monitor
 ```
 
----
+## Выполнение восьми разделов
 
-## Данные
+| Раздел | Реализация | Доказательство |
+|---|---|---|
+| 1. Нейросеть и оптимизация | PyTorch MLP, ONNX, проверка эквивалентности, INT8, CPU/GPU-бенчмарки | `src/models/neural_network/`, `reports/benchmarks/` |
+| 2. Infrastructure as Code | Terraform для Google Cloud: VPC, GKE, CPU/GPU node pools, GCS, monitoring | `terraform/`, автоматический `terraform validate` |
+| 3. Docker и Kubernetes | Multi-stage backend, frontend, DVC-артефакты, RollingUpdate, probes, limits, NetworkPolicy | `Dockerfile`, `frontend/Dockerfile`, `k8s/` |
+| 4. CI/CD | Build, тесты, Terraform/Kubernetes validation, Trivy, GHCR, staging/production и smoke checks | `.github/workflows/ci.yml` |
+| 5. Observability | Prometheus, Grafana, Loki, Alertmanager и runbook | `k8s/monitoring/`, `docs/runbook.md` |
+| 6. Мониторинг модели | Evidently data drift, контроль ROC-AUC, concept drift и offline A/B | `src/monitoring/model_monitoring.py`, `docs/model_monitoring.md` |
+| 7. Переобучение | Airflow DAG по расписанию и drift-сигналу с quality gate | `dags/retraining_pipeline.py`, `docs/retraining.md` |
+| 8. Документация | Архитектура, воспроизведение, эксплуатация, результаты и ограничения | этот README и `docs/` |
 
-Используется датасет **Default of Credit Card Clients** из UCI Machine Learning Repository.
+## Данные и обучение
 
-- наблюдений: `30 000`;
-- train: `24 000`;
-- test: `6 000`;
-- целевая переменная: `default.payment.next.month`;
-- `0` — дефолта нет;
-- `1` — дефолт произошёл.
+Используется UCI-датасет **Default of Credit Card Clients**: 30 000 наблюдений, целевая переменная `default.payment.next.month`.
 
-Исходный CSV должен находиться по пути:
+После клонирования исходный CSV должен быть доступен как:
 
 ```text
 data/raw/UCI_Credit_Card.csv
 ```
 
-DVC remote в учебной версии проекта не настроен, поэтому после свежего клонирования исходный файл необходимо добавить вручную.
-
----
-
-## Подготовка данных
-
-Валидация выполняется через **Great Expectations**.
-
-Проверяются:
-
-- структура данных;
-- ожидаемые колонки;
-- типы;
-- допустимые диапазоны значений.
-
-Отдельный тест намеренно подставляет:
-
-```text
-AGE = 150
-```
-
-и проверяет, что такие данные отклоняются.
-
-### Feature engineering
-
-Создаются четыре дополнительных признака:
-
-- `AVG_UTILIZATION` — средняя задолженность относительно кредитного лимита;
-- `AVG_PAYMENT_RATIO` — средний платёж относительно кредитного лимита;
-- `MAX_DELAY` — максимальный статус задержки;
-- `DELAY_MONTHS` — количество месяцев с задержкой.
-
----
-
-## ML Pipeline
-
-Предобработка и модель объединены в `sklearn.Pipeline`.
-
-Для числовых признаков:
-
-```text
-SimpleImputer(median)
-        ↓
-StandardScaler
-```
-
-Для категориальных:
-
-```text
-SimpleImputer(most_frequent)
-        ↓
-OneHotEncoder(handle_unknown="ignore")
-```
-
-Для Gradient Boosting выполнен подбор гиперпараметров.
-
-Лучшие параметры:
-
-```text
-learning_rate = 0.05
-max_depth = 3
-n_estimators = 150
-```
-
-### Эксперименты
-
-| Модель | ROC-AUC | Precision | Recall | F1 |
-|---|---:|---:|---:|---:|
-| Logistic Regression | 0.761 | 0.662 | 0.359 | 0.465 |
-| Logistic Regression Balanced | 0.761 | 0.464 | 0.592 | 0.520 |
-| Gradient Boosting Default | 0.779 | 0.666 | 0.365 | 0.471 |
-| Gradient Boosting Tuned | 0.779 | 0.665 | 0.368 | 0.474 |
-| Gradient Boosting Alternative | 0.773 | 0.658 | 0.356 | 0.462 |
-
----
-
-## MLflow
-
-MLflow используется для хранения параметров, метрик и model artifacts.
-
-Запуск:
+Файл и основные model artifacts отслеживаются DVC. При настроенном remote:
 
 ```bash
-mlflow ui \
-  --backend-store-uri sqlite:///mlflow.db \
-  --host 127.0.0.1 \
-  --allowed-hosts "127.0.0.1:5000,localhost:5000"
-```
-
-Интерфейс:
-
-```text
-http://127.0.0.1:5000
-```
-
-### Сравнение модельных запусков
-
-![MLflow experiments](docs/mlflow_experiments.png)
-
-`mlflow.db` является локальным Tracking Store и не хранится в Git.
-
----
-
-## DVC
-
-ML pipeline описан в `dvc.yaml` и состоит из двух основных стадий:
-
-```text
-prepare
-   ↓
-train
-```
-
-`prepare` выполняет:
-
-- validation;
-- feature engineering;
-- train/test split.
-
-`train` выполняет:
-
-- обучение моделей;
-- подбор параметров;
-- расчёт метрик;
-- сохранение модели и результатов.
-
-Запуск всего pipeline:
-
-```bash
+dvc pull
 dvc repro
 ```
 
-Если данные и код не изменились, DVC пропускает уже актуальные стадии.
-
-Основные артефакты:
-
-| Артефакт | Назначение |
-|---|---|
-| `data/processed/train.csv` | обучающая выборка |
-| `data/processed/test.csv` | тестовая выборка |
-| `models/credit_default_model.pkl` | финальная модель |
-| `experiment_results.csv` | результаты экспериментов |
-| `metrics.json` | метрики модели |
-| `roc_curve.png` | ROC curve |
-| `dvc.lock` | состояние DVC pipeline |
-
----
-
-## Тестирование и CI
-
-Используются:
-
-- `pytest`;
-- Black;
-- Flake8;
-- GitHub Actions.
-
-Локальная проверка:
+Без доступа к remote исходный CSV необходимо предоставить вручную. Нейросетевой pipeline:
 
 ```bash
-python -m pytest -v
-black --check src tests
-flake8 src tests
+python -m src.models.neural_network.prepare_data
+python -m src.models.neural_network.train_nn
+python -m src.models.neural_network.evaluate
+python -m src.models.neural_network.convert_onnx
+python -m src.models.neural_network.validate_onnx
+python -m src.models.neural_network.quantize
 ```
 
-На момент финальной проверки:
+## Установка и проверки
 
-```text
-3 passed
-```
-
-CI запускается автоматически на `push` и `pull_request` и выполняет:
-
-```text
-Black
-   ↓
-Flake8
-   ↓
-Unit tests
-   ↓
-Data validation tests
-```
-
-![GitHub Actions](docs/github_actions.png)
-
----
-
-## FastAPI
-
-Inference API реализован на **FastAPI**.
-
-Запуск:
+Проект рассчитан на Python 3.12.
 
 ```bash
-uvicorn src.api.app:app --reload
+git clone https://github.com/daryashaporewa-netizen/credit-scoring-production.git
+cd credit-scoring-production
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt -r requirements-airflow.txt
 ```
 
-Swagger UI:
+Локальные проверки:
 
-```text
-http://127.0.0.1:8000/docs
+```bash
+python -m black --check src tests dags
+python -m flake8 src tests dags
+python -m pytest tests/ -v
+terraform fmt -check -recursive terraform/
+terraform -chdir=terraform init -backend=false -input=false
+terraform -chdir=terraform validate
 ```
 
-Основной endpoint:
+CI также валидирует Kubernetes-манифесты через Kubeconform и сканирует backend/frontend через Trivy.
 
-```text
-POST /predict
+## API и Docker
+
+Для API должны присутствовать `models/neural_network/model.onnx` и `preprocessor.joblib`:
+
+```bash
+uvicorn src.api.app:app --host 127.0.0.1 --port 8000
 ```
 
-Пример ответа:
+Endpoints:
 
-```json
-{
-  "default_prediction": 0,
-  "default_probability": 0.2824571685
-}
-```
-
-API дополнительно валидирует отдельные запросы через **Pydantic**.
-
-Например:
-
-```text
-AGE = 150
-```
-
-возвращает:
-
-```text
-422 Unprocessable Entity
-```
-
-и не передаётся модели.
-
-Таким образом:
-
-- **Great Expectations** контролирует dataset перед обучением;
-- **Pydantic** контролирует отдельный inference request.
-
-![FastAPI prediction](docs/fastapi_prediction.png)
-
----
-
-## Docker
-
-FastAPI-сервис контейнеризирован.
-
-Сборка:
+- `GET /` — health check;
+- `POST /predict` — класс и вероятность дефолта;
+- `GET /metrics` — метрики Prometheus;
+- `GET /docs` — Swagger UI.
 
 ```bash
 docker build -t credit-scoring-api .
-```
-
-Запуск:
-
-```bash
 docker run --rm -p 8000:8000 credit-scoring-api
 ```
 
-`Dockerfile` ожидает наличие:
+Dockerfile использует multi-stage build, запускает API от непривилегированного пользователя и при заданном `DVC_REMOTE_URL` получает артефакты из DVC remote.
 
-```text
-models/credit_default_model.pkl
-```
+## Infrastructure as Code
 
-Поэтому после свежего клонирования порядок запуска следующий:
+Terraform описывает Google Cloud VPC, private GKE cluster, отдельный CPU node pool, опциональный GPU node pool, GCS для DVC и Cloud Monitoring alerts.
 
-```text
-добавить dataset
-      ↓
-dvc repro
-      ↓
-docker build
-      ↓
-docker run
-```
-
-Работа `/predict` внутри контейнера успешно проверена с ответом `200 OK`.
-
----
-
-## Data Drift Monitoring
-
-В `src/monitoring/drift.py` реализована демонстрация мониторинга через **Population Stability Index (PSI)**.
-
-Reference data:
-
-```text
-data/processed/train.csv
-```
-
-Incoming data:
-
-```text
-100 случайных наблюдений из test.csv
-```
-
-Мониторятся:
-
-- `LIMIT_BAL`;
-- `AGE`;
-- `BILL_AMT1`.
-
-Используемая интерпретация:
-
-```text
-PSI < 0.10          → значимого drift нет
-0.10 ≤ PSI < 0.25   → умеренный drift
-PSI ≥ 0.25          → значительный drift
-```
-
-Результат контрольного запуска:
-
-| Feature | PSI | Интерпретация |
-|---|---:|---|
-| LIMIT_BAL | 0.1009 | умеренный drift |
-| AGE | 0.0905 | значимого drift нет |
-| BILL_AMT1 | 0.1676 | умеренный drift |
-
-Также 100 наблюдений были отправлены в работающий API:
-
-```text
-API predictions received: 100
-Средняя вероятность дефолта: 0.2298
-```
-
-![PSI drift monitoring](docs/drift_monitoring.png)
-
-Это демонстрация механизма monitoring, а не доказательство реального production drift: incoming sample получен из того же исходного датасета.
-
----
-
-## Быстрый запуск
+Google Cloud выбран потому, что GKE, GCS и Cloud Monitoring непосредственно соответствуют требуемым Kubernetes, artifact storage и monitoring. Реальное создание платных ресурсов для учебной проверки не требуется.
 
 ```bash
-git clone https://github.com/daryashaporewa-netizen/credit-scoring-mlops.git
-cd credit-scoring-mlops
-
-python -m venv .venv
-source .venv/bin/activate
-
-python -m pip install -r requirements.txt
+terraform -chdir=terraform init -backend=false
+terraform -chdir=terraform validate
 ```
 
-Добавить:
+Для реального использования нужно создать GCS bucket для remote state, настроить `terraform/backend.hcl.example` и выполнить `terraform plan/apply` с действующими Google Cloud credentials.
 
-```text
-data/raw/UCI_Credit_Card.csv
-```
+## Kubernetes и observability
 
-Затем:
+Манифесты содержат backend/frontend Deployment и Service, Ingress, RollingUpdate, readiness/liveness probes, resource limits, security context и NetworkPolicy. Monitoring stack включает Prometheus, Grafana, Loki и Alertmanager.
 
 ```bash
-dvc repro
-python -m pytest -v
-uvicorn src.api.app:app --reload
+kubectl apply -f k8s/
+kubectl apply -f k8s/monitoring/
 ```
 
-Проект протестирован на **Python 3.12**.
+Runbook: [docs/runbook.md](docs/runbook.md). Команды требуют доступного Kubernetes-кластера. В CI проверяется корректность манифестов; фактическое облачное развёртывание не заявляется.
 
----
-
-## Структура проекта
+## CI/CD
 
 ```text
-credit-scoring-mlops/
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-├── data/
-│   ├── raw/
-│   └── processed/
-├── docs/
-│   ├── drift_monitoring.png
-│   ├── fastapi_prediction.png
-│   ├── github_actions.png
-│   └── mlflow_experiments.png
-├── models/
-├── notebooks/
-│   └── 01_data_overview.ipynb
-├── src/
-│   ├── api/
-│   │   └── app.py
-│   ├── data/
-│   │   ├── make_dataset.py
-│   │   └── validation.py
-│   ├── features/
-│   │   └── build_features.py
-│   ├── models/
-│   │   ├── pipeline.py
-│   │   └── train.py
-│   └── monitoring/
-│       └── drift.py
-├── tests/
-│   ├── test_features.py
-│   └── test_validation.py
-├── Dockerfile
-├── dvc.yaml
-├── dvc.lock
-├── metrics.json
-├── pyproject.toml
-├── requirements.txt
-└── README.md
+build
+  ├── Python tests
+  ├── Terraform validation
+  ├── Kubernetes validation
+  └── security scanning
+            │
+            ▼
+       publish to GHCR
+            │
+            ▼
+staging → smoke check → production → smoke check
 ```
 
----
+Deployment включается только при repository variable `ENABLE_DEPLOYMENT=true`. Для GitHub Environments `staging` и `production` нужен secret `KUBE_CONFIG` с base64-encoded kubeconfig. Без него deployment jobs пропускаются, а не имитируют облачный запуск.
+
+## Мониторинг данных и модели
+
+Evidently сравнивает reference/current datasets, рассчитывает data drift и, при наличии фактического target, сравнивает ROC-AUC для контроля concept drift. Падение ROC-AUC более чем на 0.05 создаёт alert. Также выполняется воспроизводимое offline A/B-сравнение порогов 0.50 и 0.45.
+
+```bash
+python -m src.monitoring.model_monitoring \
+  --reference data/processed/train.csv \
+  --current data/processed/test.csv \
+  --output-dir reports/monitoring
+```
+
+Интерпретация: [docs/model_monitoring.md](docs/model_monitoring.md).
+
+## Автоматическое переобучение
+
+Airflow DAG `credit_scoring_retraining` запускается еженедельно или по drift-сигналу. Кандидат отклоняется, если его ROC-AUC более чем на 0.02 хуже текущей модели.
+
+```bash
+export AIRFLOW_HOME="$PWD/.airflow"
+export AIRFLOW__CORE__DAGS_FOLDER="$PWD/dags"
+airflow standalone
+
+airflow dags trigger credit_scoring_retraining \
+  --conf '{"trigger":"drift"}'
+```
+
+Подробности: [docs/retraining.md](docs/retraining.md).
+
+## Подтверждённые результаты
+
+- PyTorch/ONNX проверены на 6 000 объектах; совпадение классов — 100%;
+- ONNX Runtime ускорил CPU inference относительно PyTorch;
+- INT8 уменьшил размер на 50.46% при снижении ROC-AUC на 0.0026;
+- Airflow разбирает DAG без import errors;
+- 16 автоматических Python-тестов проходят;
+- GitHub Actions проверяет код, Docker, Terraform, Kubernetes и security scanning;
+- образы публикуются в GHCR с immutable SHA-тегом и `latest`.
 
 ## Ограничения
 
-Проект является учебным и не предназначен для принятия реальных кредитных решений.
+- Проект учебный и не предназначен для принятия реальных кредитных решений.
+- Google Cloud/GKE ресурсы не создавались; Terraform и Kubernetes проверены статически.
+- Staging/production настроены, но без подключённого к GitHub кластера пропускаются.
+- Drift и A/B проверены офлайн; это не реальный production drift или online A/B-тест.
+- Регулярное переобучение требует работающего Airflow scheduler и доступных данных; scheduled end-to-end run не заявляется.
+- MLflow используется локально, без production model registry.
+- Учебные monitoring-манифесты используют временное хранилище; внешние alert-каналы требуют пользовательских credentials.
 
-В частности:
+## Структура
 
-- DVC remote не настроен;
-- MLflow работает локально;
-- модель не развёрнута на production-сервере;
-- monitoring использует тестовую подвыборку;
-- business decision threshold отдельно не оптимизировался;
-- не проводилась отдельная fairness/bias оценка;
-- не реализованы automatic retraining, model registry и production alerting.
-
----
+```text
+credit-scoring-production/
+├── .github/workflows/ci.yml
+├── dags/retraining_pipeline.py
+├── docs/
+├── frontend/
+├── k8s/
+├── models/neural_network/
+├── reports/benchmarks/
+├── src/
+│   ├── api/
+│   ├── data/
+│   ├── features/
+│   ├── models/
+│   ├── monitoring/
+│   └── orchestration/
+├── terraform/
+├── tests/
+├── Dockerfile
+├── dvc.yaml
+└── README.md
+```
 
 ## Технологии
 
-Python 3.12 · pandas · NumPy · scikit-learn · Great Expectations · MLflow · DVC · pytest · Black · Flake8 · GitHub Actions · FastAPI · Pydantic · Uvicorn · Docker
-
-Точные версии Python-зависимостей зафиксированы в `requirements.txt`.
-
----
-
-## Итог
-
-Проект демонстрирует полный учебный MLOps workflow для задачи кредитного скоринга: от валидации и подготовки данных до experiment tracking, воспроизводимого pipeline, CI, inference API, Docker и базового monitoring.
+Python 3.12, PyTorch, ONNX Runtime, scikit-learn, Great Expectations, MLflow, DVC, FastAPI, Docker, Kubernetes, Terraform, GitHub Actions, Trivy, Prometheus, Grafana, Loki, Evidently и Apache Airflow.
